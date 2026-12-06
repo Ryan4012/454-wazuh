@@ -1,0 +1,19 @@
+---
+# Login user that exists in the VM template
+ansible_user: "ubuntu"
+
+# Wazuh Manager this project's agents report to.
+wazuh_manager_ip: "10.0.0.155"
+
+# Pin the agent to the SAME version as the manager. Mixed versions are a real
+# source of "agent connects but sends nothing" bugs. Check your manager with:
+#   dpkg -l wazuh-manager | tail -1
+wazuh_agent_version: "4.14.7-1"
+
+# Agent group on the manager side.
+wazuh_agent_group: "cpsc454"
+
+# Wazuh APT repo details
+wazuh_repo_key_url: "https://packages.wazuh.com/key/GPG-KEY-WAZUH"
+wazuh_repo_keyring: "/usr/share/keyrings/wazuh.gpg"
+wazuh_repo_line: "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main"

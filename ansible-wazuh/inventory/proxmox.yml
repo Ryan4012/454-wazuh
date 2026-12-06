@@ -1,0 +1,44 @@
+# Proxmox dynamic inventory — SCOPED to our project's VMs only.
+#
+# File MUST be named *.proxmox.yml or *.proxmox.yaml for the plugin to load it,
+# OR you reference it explicitly. We use the explicit plugin: key below, which
+# works with the filename as-is.
+
+plugin: community.proxmox.proxmox
+
+url: "https://{{ lookup('ansible.builtin.env', 'PROXMOX_HOST') }}:8006"
+
+# API TOKEN AUTH — never your login password in a file.
+# Create in Proxmox: Datacenter -> Permissions -> API Tokens.
+user:         "{{ lookup('ansible.builtin.env', 'PROXMOX_USER') }}"
+token_id:     "{{ lookup('ansible.builtin.env', 'PROXMOX_TOKEN_ID') }}"
+token_secret: "{{ lookup('ansible.builtin.env', 'PROXMOX_TOKEN_SECRET') }}"
+
+validate_certs: false
+
+want_facts: true
+
+exclude_nodes: true
+
+
+filters:
+  # 1. Script-provisioned VMs or test VMs. Excludes 454ProjWorkStation and the manager.
+  - "proxmox_name is match('^(454Proj-|testvm454)')"
+  # 2. Must carry the project tag OR the test tag.
+  - "'projects' in (proxmox_tags_parsed | default([])) or '454test' in (proxmox_tags_parsed | default([]))"
+  # 3. Never touch a template.
+  - "proxmox_template | default(false) | bool == false"
+compose:
+  ansible_host: >-
+    (proxmox_agent_interfaces | default([])
+     | rejectattr('name', 'equalto', 'lo')
+     | map(attribute='ip-addresses') | flatten
+     | select('match', '^[0-9]+[.]')
+     | first | default(proxmox_name)).split('/')[0]
+
+group_prefix: proxmox_
+
+keyed_groups:
+  - key: proxmox_tags_parsed
+    separator: ""
+    prefix: tag

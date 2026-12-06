@@ -1,0 +1,102 @@
+---
+- name: Deploy Wazuh agent (official role) to CSUF pool project VMs
+  hosts: proxmox_pool_csuf:&proxmox_all_running
+  become: true
+  gather_facts: false
+  vars:
+    wazuh_agent_version: "4.14.7"
+    wazuh_managers:
+      - address: "{{ wazuh_manager_ip }}"
+        port: 1514
+        protocol: tcp
+        api_port: 55000
+        api_proto: https
+        api_user: wazuh
+        max_retries: 5
+        retry_interval: 5
+        register: yes
+    wazuh_agent_config:
+      enrollment:
+        enabled: 'yes'
+        manager_address: "{{ wazuh_manager_ip }}"
+        agent_name: "{{ inventory_hostname }}"
+        groups: "{{ wazuh_agent_group }}"
+  pre_tasks:
+    - name: Wait until the VM accepts SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+      tags: [always]
+    - name: Wait for cloud-init's first boot to finish
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+      failed_when: false
+      tags: [always]
+    # Template 70012 uses LVM: Proxmox can grow the virtual disk (--disk-grow),
+    # but Ubuntu only sees the space after the partition, the LVM volume and
+    # the filesystem are grown too. Safe to rerun: does nothing once full size.
+    - name: Grow root disk to fill the virtual disk (LVM)
+      ansible.builtin.shell: |
+        set -eu
+        if ! out=$(growpart /dev/sda 3 2>&1); then
+          echo "$out" | grep -q NOCHANGE && { echo NOCHANGE; exit 0; }
+          echo "$out" >&2; exit 1
+        fi
+        pvresize /dev/sda3
+        lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv
+        echo GREW
+      register: disk_grow
+      changed_when: "'GREW' in disk_grow.stdout"
+      tags: [always]
+
+    - name: Gather facts
+      ansible.builtin.setup:
+      tags: [always]
+    - name: SAFETY - refuse to run on anything outside project scope
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname is match('^454Proj-')
+          - "'projects' in (proxmox_tags_parsed | default([]))"
+        fail_msg: >-
+          REFUSING: {{ inventory_hostname }} does not match the CPSC 454 naming
+          and tagging convention. This host is out of scope for this project.
+        success_msg: "{{ inventory_hostname }} confirmed in scope."
+      tags: [always]
+    - name: SAFETY - this playbook only supports Debian/Ubuntu guests
+      ansible.builtin.assert:
+        that: ansible_facts['os_family'] == "Debian"
+        fail_msg: "{{ inventory_hostname }} is {{ ansible_facts['os_family'] }}, not Debian/Ubuntu."
+      tags: [always]
+  roles:
+    - ../roles/wazuh-ansible/roles/wazuh/ansible-wazuh-agent
+  post_tasks:
+    - name: Pin agent version against accidental upgrade
+      ansible.builtin.dpkg_selections:
+        name: wazuh-agent
+        selection: hold
+      when: not ansible_check_mode
+    - name: Apply pending agent restart
+      ansible.builtin.meta: flush_handlers
+    - name: Wait up to 2 minutes for the agent to connect to the manager
+      ansible.builtin.shell: >-
+        timeout 120 bash -c
+        'until grep -qs "status=.connected." /var/ossec/var/run/wazuh-agentd.state;
+        do sleep 5; done'
+      register: wazuh_conn
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode
+    - name: Stop with likely causes if it never connected
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }} installed the agent but never connected to
+          {{ wazuh_manager_ip }}. Check, in this order:
+          (1) group '{{ wazuh_agent_group }}' exists on the manager
+          (sudo /var/ossec/bin/agent_groups -l);
+          (2) this VM can reach {{ wazuh_manager_ip }} on ports 1514 and 1515;
+          (3) wazuh_agent_version matches the manager.
+          Agent log: sudo tail -n 30 /var/ossec/logs/ossec.log
+      when: not ansible_check_mode and wazuh_conn.rc != 0
+    - name: Report enrollment result
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} -> connected to {{ wazuh_manager_ip }}"
+      when: not ansible_check_mode
